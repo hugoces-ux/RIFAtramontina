@@ -61,6 +61,11 @@
   .winner small{opacity:.8;display:block;font-size:15px}
   .toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);background:#111;color:#fff;padding:10px 18px;border-radius:999px;z-index:50;font-size:14px}
   canvas#fx{position:fixed;inset:0;pointer-events:none;z-index:40}
+  #login{position:fixed;inset:0;background:linear-gradient(180deg,var(--red-d),var(--red));z-index:60;display:flex;align-items:center;justify-content:center;padding:20px}
+  #login form{background:#fff;color:var(--ink);border-radius:18px;padding:24px;width:100%;max-width:340px;text-align:center}
+  #login h2{margin:0 0 4px;color:var(--red)}
+  #lmsg{color:#c0392b;min-height:20px;font-size:14px;margin:8px 0}
+  #sync{font-size:12px;opacity:.9;margin-top:4px}
   .scroll{overflow-x:auto}
   @media(max-width:520px){.grid{gap:5px}}
 </style>
@@ -69,7 +74,18 @@
 <header>
   <h1 id="hTitle">Rifa de Natal</h1>
   <p id="hSub"></p>
+  <div id="sync"></div>
 </header>
+
+<div id="login" class="hide">
+  <form id="lform">
+    <h2>🎄 Rifa de Natal</h2>
+    <p style="margin:0 0 12px;font-size:14px">Digite a senha para abrir o painel</p>
+    <input id="lpass" type="password" placeholder="Senha" autocomplete="current-password">
+    <div id="lmsg"></div>
+    <button class="btn" style="width:100%" type="submit">Entrar</button>
+  </form>
+</div>
 
 <div class="wrap">
   <nav id="tabs">
@@ -190,11 +206,61 @@ let tab = 'numeros';
 function load(){
   try{
     const r = JSON.parse(localStorage.getItem(KEY));
-    if(r) return {config:{...DEF.config,...r.config},orders:r.orders||{},draws:r.draws||[]};
+    if(r) return {config:{...DEF.config,...r.config},orders:r.orders||{},draws:r.draws||[],updatedAt:r.updatedAt||0};
   }catch(e){}
   return JSON.parse(JSON.stringify(DEF));
 }
-function save(){ try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){toast('Não foi possível salvar no navegador')} }
+/* ---------- sincronização com o servidor (Vercel + Redis) ---------- */
+const API = '/api/data';
+let senha = localStorage.getItem('rifa-senha') || '';
+let saveTimer = null, pending = false;
+
+function setSync(t,c){ const e=document.getElementById('sync'); if(e){e.textContent=t; e.style.color=c||'';} }
+function showLogin(msg){ document.getElementById('login').classList.remove('hide'); document.getElementById('lmsg').textContent=msg||''; }
+
+function save(){
+  S.updatedAt = Date.now();
+  try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
+  pending = true; setSync('Salvando...');
+  clearTimeout(saveTimer); saveTimer = setTimeout(push,400);
+}
+async function push(){
+  try{
+    const r = await fetch(API,{method:'PUT',headers:{'x-senha':senha,'content-type':'application/json'},body:JSON.stringify(S)});
+    if(r.status===401){ pending=false; showLogin('Senha incorreta'); return; }
+    if(!r.ok) throw 0;
+    pending=false; setSync('✓ Sincronizado','#8fe3a8');
+  }catch(e){
+    setSync('⚠ Sem conexão, tentando de novo...','#ffb74d');
+    clearTimeout(saveTimer); saveTimer = setTimeout(push,5000);
+  }
+}
+async function pull(first){
+  try{
+    const r = await fetch(API,{headers:{'x-senha':senha},cache:'no-store'});
+    if(r.status===401){ showLogin(first && senha ? 'Senha incorreta' : ''); return false; }
+    if(!r.ok) throw 0;
+    const d = await r.json();
+    document.getElementById('login').classList.add('hide');
+    if(!d){
+      if(Object.keys(S.orders).length || S.draws.length) save();   // servidor vazio: sobe o que já existe neste aparelho
+    } else if(!pending && !document.getElementById('modalRoot').innerHTML && (d.updatedAt||0) > (S.updatedAt||0)){
+      S = {config:{...DEF.config,...d.config},orders:d.orders||{},draws:d.draws||[],updatedAt:d.updatedAt||0};
+      try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}
+      fillConfig(); render();
+    } else if(!pending && (d.updatedAt||0) < (S.updatedAt||0)){
+      save();                                                      // este aparelho tem dados mais novos
+    }
+    if(!pending) setSync('✓ Sincronizado','#8fe3a8');
+    return true;
+  }catch(e){ setSync('⚠ Sem conexão','#ffb74d'); return true; }
+}
+document.getElementById('lform').addEventListener('submit',async e=>{
+  e.preventDefault();
+  senha = document.getElementById('lpass').value;
+  localStorage.setItem('rifa-senha',senha);
+  await pull(true);
+});
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -476,6 +542,8 @@ function confetti(){
 }
 
 fillConfig(); render();
+if(!senha) showLogin(); else pull(true);
+setInterval(()=>{ if(senha && !document.hidden && document.getElementById('login').classList.contains('hide')) pull(false); },15000);
 </script>
 </body>
 </html>
